@@ -1,0 +1,783 @@
+{
+  "name": "Manufacturing Opportunity Monitor & POC Creator",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Search multiple subreddits using Reddit MCP Server\nconst subreddits = ['manufacturing', 'AskEngineers', 'IndustrialEngineering', 'Industrial_Maintenance'];\nconst allPosts = [];\n\n// Keywords to filter for relevant posts\nconst keywords = [\n  'software',\n  'automation',\n  'solution',\n  'pain point',\n  'need help',\n  'looking for',\n  'automate',\n  'tracking',\n  'management',\n  'efficiency',\n  'system',\n  'tool',\n  'app'\n];\n\nfor (const subreddit of subreddits) {\n  try {\n    // Get new posts from each subreddit\n    const result = await $tools.mcp_server_reddit.get_subreddit_new_posts({\n      subreddit_name: subreddit,\n      limit: 20\n    });\n    \n    // Reddit MCP returns posts in result\n    const posts = result.posts || [];\n    \n    // Filter for posts containing relevant keywords\n    for (const post of posts) {\n      const text = (post.title + ' ' + (post.selftext || '')).toLowerCase();\n      \n      // Check if post contains any keywords\n      const hasKeyword = keywords.some(keyword => text.includes(keyword.toLowerCase()));\n      \n      // Only include posts with substantive content and keywords\n      if (hasKeyword && post.selftext && post.selftext.length > 50) {\n        allPosts.push({\n          title: post.title,\n          selftext: post.selftext,\n          subreddit: subreddit,\n          url: post.url || `https://reddit.com/r/${subreddit}/comments/${post.id}`,\n          created_utc: post.created_utc,\n          score: post.score || 0,\n          num_comments: post.num_comments || 0,\n          author: post.author || 'unknown',\n          post_id: post.id\n        });\n      }\n    }\n    \n    // Small delay to avoid rate limiting\n    await new Promise(resolve => setTimeout(resolve, 1000));\n    \n  } catch (error) {\n    console.error(`Error fetching from r/${subreddit}:`, error);\n    // Continue with other subreddits even if one fails\n  }\n}\n\n// Sort by score and recency\nallPosts.sort((a, b) => {\n  // Prioritize higher scores and more recent posts\n  const scoreWeight = 0.7;\n  const timeWeight = 0.3;\n  \n  const scoreA = (a.score || 0) * scoreWeight;\n  const scoreB = (b.score || 0) * scoreWeight;\n  \n  const timeA = (a.created_utc || 0) * timeWeight;\n  const timeB = (b.created_utc || 0) * timeWeight;\n  \n  return (scoreB + timeB) - (scoreA + timeA);\n});\n\n// Return top results\nconst topPosts = allPosts.slice(0, 10);\n\nconsole.log(`Found ${allPosts.length} relevant posts, returning top ${topPosts.length}`);\n\nreturn topPosts.map(post => ({ json: post }));"
+      },
+      "id": "search-reddit-mcp",
+      "name": "Search Reddit via MCP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        450,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.ANTHROPIC_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 2000,\n  messages: [{\n    role: 'user',\n    content: `Analyze this Reddit post about a manufacturing problem:\n\nTitle: ${$json.title}\nContent: ${$json.selftext}\nSubreddit: r/${$json.subreddit}\nURL: ${$json.url}\n\nAs Tulsa Software (a user experience-driven software development company focused on creating exceptional user experiences), identify:\n\n1. The core manufacturing problem being discussed\n2. Who specifically experiences this pain point\n3. A creative software demo concept we could build to solve this\n4. Key features that would demonstrate immediate value\n5. Technical approach overview\n6. Estimated demo complexity (Simple/Medium/Complex)\n7. Opportunity score (1-10 based on problem clarity, audience size, and technical feasibility)\n\nBe specific and actionable. Focus on user experience and practical solutions.\n\nRespond ONLY with valid JSON in this exact format:\n{\n  \"problem\": \"clear problem statement\",\n  \"audience\": \"target users\",\n  \"demo_concept\": \"brief demo description\",\n  \"key_features\": \"feature 1, feature 2, feature 3\",\n  \"tech_approach\": \"technical overview\",\n  \"complexity\": \"Simple|Medium|Complex\",\n  \"opportunity_score\": 7\n}`\n  }]\n}) }}",
+        "options": {}
+      },
+      "id": "claude-analysis",
+      "name": "Claude Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's response and merge with original post data\nconst claudeResponse = JSON.parse($input.item.json.content[0].text);\nconst originalData = $node[\"Search Reddit via MCP\"].json;\n\nreturn {\n  json: {\n    date_found: new Date().toISOString().split('T')[0],\n    reddit_url: originalData.url,\n    reddit_title: originalData.title,\n    subreddit: originalData.subreddit,\n    post_score: originalData.score,\n    problem: claudeResponse.problem,\n    audience: claudeResponse.audience,\n    demo_concept: claudeResponse.demo_concept,\n    key_features: claudeResponse.key_features,\n    tech_approach: claudeResponse.tech_approach,\n    complexity: claudeResponse.complexity,\n    opportunity_score: claudeResponse.opportunity_score,\n    status: \"Pending Approval\",\n    approved_by: \"\",\n    poc_sheet_link: \"\"\n  }\n};"
+      },
+      "id": "merge-data",
+      "name": "Merge Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        850,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.opportunity_score }}",
+              "operation": "largerEqual",
+              "value2": 6
+            }
+          ]
+        }
+      },
+      "id": "filter-quality",
+      "name": "Filter Quality Opportunities",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1050,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.MANUFACTURING_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Manufacturing Opportunities",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date Found": "={{ $json.date_found }}",
+            "Reddit URL": "={{ $json.reddit_url }}",
+            "Reddit Title": "={{ $json.reddit_title }}",
+            "Subreddit": "={{ $json.subreddit }}",
+            "Post Score": "={{ $json.post_score }}",
+            "Problem Summary": "={{ $json.problem }}",
+            "Target Audience": "={{ $json.audience }}",
+            "Demo Concept": "={{ $json.demo_concept }}",
+            "Key Features": "={{ $json.key_features }}",
+            "Tech Approach": "={{ $json.tech_approach }}",
+            "Complexity": "={{ $json.complexity }}",
+            "Opportunity Score": "={{ $json.opportunity_score }}",
+            "Status": "={{ $json.status }}",
+            "Approved By": "",
+            "POC Sheet Link": ""
+          }
+        },
+        "options": {}
+      },
+      "id": "store-opportunity",
+      "name": "Store in Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        1250,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "your-google-sheets-credential-id",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_CHANNEL_ID }}",
+          "mode": "id"
+        },
+        "text": "=",
+        "blocksUi": {
+          "blocksValues": [
+            {
+              "type": "header",
+              "block": {
+                "text": {
+                  "text": "🔧 New Manufacturing Opportunity Found!",
+                  "type": "plainText"
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "fields": {
+                  "fieldsValues": [
+                    {
+                      "text": "=*Problem:*\n{{ $json.problem }}",
+                      "type": "markdown"
+                    },
+                    {
+                      "text": "=*Audience:*\n{{ $json.audience }}",
+                      "type": "markdown"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "text": {
+                  "text": "=*Demo Concept:*\n{{ $json.demo_concept }}",
+                  "type": "markdown"
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "text": {
+                  "text": "=*Key Features:*\n{{ $json.key_features }}",
+                  "type": "markdown"
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "fields": {
+                  "fieldsValues": [
+                    {
+                      "text": "=*Complexity:* {{ $json.complexity }}",
+                      "type": "markdown"
+                    },
+                    {
+                      "text": "=*Score:* {{ $json.opportunity_score }}/10",
+                      "type": "markdown"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "text": {
+                  "text": "=*Reddit Post:* {{ $json.reddit_url }}\n*Subreddit:* r/{{ $json.subreddit }}",
+                  "type": "markdown"
+                }
+              }
+            },
+            {
+              "type": "actions",
+              "block": {
+                "blockId": "approval_actions",
+                "elements": {
+                  "elementsValues": [
+                    {
+                      "type": "button",
+                      "element": {
+                        "text": {
+                          "text": "✅ Approve & Create POC",
+                          "type": "plainText"
+                        },
+                        "style": "primary",
+                        "value": "=approve_{{ $json.reddit_url }}",
+                        "actionId": "approve_opportunity"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "element": {
+                        "text": {
+                          "text": "❌ Reject",
+                          "type": "plainText"
+                        },
+                        "style": "danger",
+                        "value": "=reject_{{ $json.reddit_url }}",
+                        "actionId": "reject_opportunity"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "otherOptions": {}
+      },
+      "id": "send-slack-approval",
+      "name": "Send Slack Approval Request",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1250,
+        400
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "your-slack-credential-id",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "eventsUi": {
+          "eventValues": [
+            {
+              "name": "action"
+            }
+          ]
+        },
+        "filters": {
+          "actionId": "approve_opportunity"
+        }
+      },
+      "id": "slack-approval-trigger",
+      "name": "Wait for Slack Approval",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        1450,
+        400
+      ],
+      "webhookId": "manufacturing-approval-webhook",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "your-slack-credential-id",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract opportunity data from Slack action\nconst actionValue = $input.item.json.actions[0].value;\nconst redditUrl = actionValue.replace('approve_', '');\nconst approvedBy = $input.item.json.user.name;\n\nreturn {\n  json: {\n    reddit_url: redditUrl,\n    approved_by: approvedBy,\n    approval_timestamp: new Date().toISOString()\n  }\n};"
+      },
+      "id": "extract-approval-data",
+      "name": "Extract Approval Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.MANUFACTURING_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Manufacturing Opportunities",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Reddit URL",
+              "lookupValue": "={{ $json.reddit_url }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "lookup-opportunity",
+      "name": "Lookup Opportunity in Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        1850,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "your-google-sheets-credential-id",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.ANTHROPIC_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 4000,\n  messages: [{\n    role: 'user',\n    content: `Create a detailed proof-of-concept plan for this manufacturing software demo:\n\nProblem: ${$json['Problem Summary']}\nDemo Concept: ${$json['Demo Concept']}\nKey Features: ${$json['Key Features']}\nTech Approach: ${$json['Tech Approach']}\nTarget Audience: ${$json['Target Audience']}\n\nProvide a comprehensive POC plan in markdown format with these sections:\n\n# POC Scope & Goals\n\n# Technology Stack\n\n# Architecture Overview\n\n# Implementation Steps\n(Provide numbered, actionable steps)\n\n# Data Requirements\n\n# UI/UX Considerations\n(Remember: Tulsa Software focuses on exceptional user experiences)\n\n# Timeline Estimate\n\n# Success Metrics\n\n# Risk Mitigation\n\nBe specific, practical, and focus on creating a demo that showcases real value quickly.`\n  }]\n}) }}",
+        "options": {}
+      },
+      "id": "claude-poc-planning",
+      "name": "Claude POC Planning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2050,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract POC plan and prepare for sheet creation\nconst pocPlan = $input.item.json.content[0].text;\nconst opportunityData = $node[\"Lookup Opportunity in Sheet\"].json;\n\n// Create sheet name from demo concept\nconst timestamp = new Date().toISOString().split('T')[0].replace(/-/g, '');\nconst conceptName = opportunityData[\"Demo Concept\"]\n  .substring(0, 30)\n  .replace(/[^a-zA-Z0-9]/g, '_');\nconst sheetName = `POC_${conceptName}_${timestamp}`;\n\nreturn {\n  json: {\n    sheet_name: sheetName,\n    poc_plan: pocPlan,\n    demo_concept: opportunityData[\"Demo Concept\"],\n    problem: opportunityData[\"Problem Summary\"],\n    reddit_url: opportunityData[\"Reddit URL\"],\n    approved_by: $node[\"Extract Approval Data\"].json.approved_by\n  }\n};"
+      },
+      "id": "prepare-poc-sheet",
+      "name": "Prepare POC Sheet Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2250,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "title": "={{ $json.sheet_name }}",
+        "sheetsUi": {
+          "sheetValues": [
+            {
+              "sheetName": "POC Documentation"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-poc-sheet",
+      "name": "Create POC Spreadsheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        2450,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "your-google-sheets-credential-id",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse POC plan markdown into structured rows\nconst pocPlan = $node[\"Prepare POC Sheet Data\"].json.poc_plan;\nconst lines = pocPlan.split('\\n');\nconst rows = [];\n\nlet currentSection = '';\nlet currentContent = [];\n\nfor (const line of lines) {\n  if (line.startsWith('# ')) {\n    // Save previous section\n    if (currentSection && currentContent.length > 0) {\n      rows.push({\n        Section: currentSection,\n        Content: currentContent.join('\\n')\n      });\n      currentContent = [];\n    }\n    currentSection = line.replace('# ', '');\n  } else if (line.trim()) {\n    currentContent.push(line);\n  }\n}\n\n// Add last section\nif (currentSection && currentContent.length > 0) {\n  rows.push({\n    Section: currentSection,\n    Content: currentContent.join('\\n')\n  });\n}\n\n// Add metadata rows at the beginning\nconst metadata = [\n  { Section: 'Problem', Content: $node[\"Prepare POC Sheet Data\"].json.problem },\n  { Section: 'Reddit Source', Content: $node[\"Prepare POC Sheet Data\"].json.reddit_url },\n  { Section: 'Approved By', Content: $node[\"Prepare POC Sheet Data\"].json.approved_by },\n  { Section: 'Created Date', Content: new Date().toISOString().split('T')[0] },\n  { Section: '---', Content: '---' }\n];\n\nreturn [...metadata, ...rows].map(row => ({ json: row }));"
+      },
+      "id": "parse-poc-content",
+      "name": "Parse POC Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2650,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $node[\"Create POC Spreadsheet\"].json.spreadsheetId }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "POC Documentation",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Section": "={{ $json.Section }}",
+            "Content": "={{ $json.Content }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "populate-poc-sheet",
+      "name": "Populate POC Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        2850,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "your-google-sheets-credential-id",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.MANUFACTURING_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Manufacturing Opportunities",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Reddit URL",
+              "lookupValue": "={{ $node[\"Prepare POC Sheet Data\"].json.reddit_url }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status": "Approved - POC Created",
+            "Approved By": "={{ $node[\"Prepare POC Sheet Data\"].json.approved_by }}",
+            "POC Sheet Link": "=https://docs.google.com/spreadsheets/d/{{ $node[\"Create POC Spreadsheet\"].json.spreadsheetId }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "update-main-sheet",
+      "name": "Update Main Sheet Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        3050,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "your-google-sheets-credential-id",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_CHANNEL_ID }}",
+          "mode": "id"
+        },
+        "text": "=",
+        "blocksUi": {
+          "blocksValues": [
+            {
+              "type": "header",
+              "block": {
+                "text": {
+                  "text": "✅ POC Plan Created!",
+                  "type": "plainText"
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "text": {
+                  "text": "=*Demo Concept:*\n{{ $node[\"Prepare POC Sheet Data\"].json.demo_concept }}",
+                  "type": "markdown"
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "fields": {
+                  "fieldsValues": [
+                    {
+                      "text": "=*Approved By:*\n{{ $node[\"Prepare POC Sheet Data\"].json.approved_by }}",
+                      "type": "markdown"
+                    },
+                    {
+                      "text": "=*Status:*\nReady for Development",
+                      "type": "markdown"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "section",
+              "block": {
+                "text": {
+                  "text": "=*POC Documentation:*\n<https://docs.google.com/spreadsheets/d/{{ $node[\"Create POC Spreadsheet\"].json.spreadsheetId }}|View POC Plan Sheet>\n\n*Original Reddit Post:*\n{{ $node[\"Prepare POC Sheet Data\"].json.reddit_url }}",
+                  "type": "markdown"
+                }
+              }
+            }
+          ]
+        },
+        "otherOptions": {}
+      },
+      "id": "send-completion-notification",
+      "name": "Send Completion Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3250,
+        400
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "your-slack-credential-id",
+          "name": "Slack account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Search Reddit via MCP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Reddit via MCP": {
+      "main": [
+        [
+          {
+            "node": "Claude Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Analysis": {
+      "main": [
+        [
+          {
+            "node": "Merge Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Data": {
+      "main": [
+        [
+          {
+            "node": "Filter Quality Opportunities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Quality Opportunities": {
+      "main": [
+        [
+          {
+            "node": "Store in Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Slack Approval Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Slack Approval": {
+      "main": [
+        [
+          {
+            "node": "Extract Approval Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Approval Data": {
+      "main": [
+        [
+          {
+            "node": "Lookup Opportunity in Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Opportunity in Sheet": {
+      "main": [
+        [
+          {
+            "node": "Claude POC Planning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude POC Planning": {
+      "main": [
+        [
+          {
+            "node": "Prepare POC Sheet Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare POC Sheet Data": {
+      "main": [
+        [
+          {
+            "node": "Create POC Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create POC Spreadsheet": {
+      "main": [
+        [
+          {
+            "node": "Parse POC Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse POC Content": {
+      "main": [
+        [
+          {
+            "node": "Populate POC Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Populate POC Sheet": {
+      "main": [
+        [
+          {
+            "node": "Update Main Sheet Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Main Sheet Status": {
+      "main": [
+        [
+          {
+            "node": "Send Completion Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "instanceId": "your-instance-id"
+  },
+  "id": "manufacturing-opportunity-workflow",
+  "tags": []
+}
